@@ -63,5 +63,10 @@ grep -qxF '.handoff/' "$EXCLUDES_FILE" 2>/dev/null || echo '.handoff/' >> "$EXCL
 - **[claude-skills-porting](./claude-skills-porting/)**: [rapyutapazoo-design/claude-skills](https://github.com/rapyutapazoo-design/claude-skills) と [claude-auto-flow](https://github.com/rapyutapazoo-design/claude-auto-flow) のスキルを Gemini 等で再現するための移植プロンプト集
 - **[ag-update-instructions](./ag-update-instructions/)**: Claude 版との差分に基づく段階的アップデート指示書および両環境対応の調整記録（`09_dual-env-adjustments.md`）
 
+## ライセンス
+
+[Apache License 2.0](./LICENSE) です。利用・改変・再配布・有償利用ができます。再配布や公開をする場合は、`LICENSE` を添付し、[`NOTICE`](./NOTICE) の表示（名義とリポジトリURL）を残してください。
+
+
 ---
 *Created by rapyutapazoo-design.*
