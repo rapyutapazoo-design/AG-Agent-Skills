@@ -19,6 +19,7 @@
 | **リサーチャー** | [researcher](./researcher/) | 「調査してください」「調べてください」「リサーチして」 | Web検索・URL取得・ファイル読み取りを駆使して情報を収集し、推奨案や主観を交えず出典付きで1回完結で提示 |
 | **コーディング・ガイド・チューター** | [coding-guide-tutor](./coding-guide-tutor/) | 「ガイドしてください」「教えてください」「どのように修正すれば」 | AI が直接コードを書き換えず、学習者が自力で修正できるよう1ステップずつ場所と仕組みを解説するチューター |
 | **コードリーディングチューター** | [code-reading-tutor](./code-reading-tutor/) | 「初心者用に解説して」「中級者用に解説して」「上級者用に解説して」 | AI生成コードや既存コードを解析し、レベルに合わせた自己学習用の解説を提供 |
+| **R初心者チューター** | [r-tutor-beginner](./r-tutor-beginner/) | R での分析の質問、R のエラー相談 | R と統計が初めての人向けに、用語を噛み砕き、日本語コメント付きのコードでエラー解決と分析を補助するチューター |
 
 ---
 
@@ -36,7 +37,7 @@ cd AG-Agent-Skills
 
 REPO_DIR="$(pwd)"
 mkdir -p ~/.gemini/config/skills ~/.gemini/skills
-for s in system-design-consultant implementation-planner git-push-automation researcher code-review code-reading-tutor coding-guide-tutor; do
+for s in system-design-consultant implementation-planner git-push-automation researcher code-review code-reading-tutor coding-guide-tutor r-tutor-beginner; do
   ln -sfn "$REPO_DIR/$s" ~/.gemini/config/skills/"$s"
   ln -sfn "$REPO_DIR/$s" ~/.gemini/skills/"$s"
 done
