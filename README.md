@@ -14,6 +14,7 @@
 |---|---|---|---|
 | **システム設計コンサルタント** | [system-design-consultant](./system-design-consultant/) | 「〜を検討してください」「検討して」「方針を考えて」「何かアイデアある？」 | コード変更・コマンド実行をブロックし、テキストベースで設計案・推奨案を提案する壁打ちスキル。採用案は `.handoff/` に保存可能 |
 | **実装プランナー** | [implementation-planner](./implementation-planner/) | 「実装計画書」「計画書を作成してください」 | 採用された設計案（会話履歴または `.handoff/`）から、対象ファイル・手順・リスク・完了条件を含む計画書を作成し `.handoff/` に保存 |
+| **オートフロー** | [auto-flow](./auto-flow/) | 「オートフロー」「auto-flow」「自律実行して」「自動で最後まで進めて」 | 検討（または `.handoff/` 引き継ぎ検証）→計画→実装→独立レビュー⇄自動修正→セキュリティチェック＆ブランチ push→ゲート判定→PR作成まで自律進行（PR止め固定＋層1 Gitガード付き） |
 | **Gitプッシュ自動化** | [git-push-automation](./git-push-automation/) | 「プッシュして」「コミットして」「変更をレビューしてプッシュして」 | 差分に対して 🔴（プッシュ禁止）/ 🟡（承認で続行）/ 🟢（問題なし）の3段階セキュリティ・規約チェックを行い、承認後にコミット＆プッシュを実行 |
 | **コードレビュー** | [code-review](./code-review/) | 「レビューして」「コードを確認して」（フルレビュー）<br>「差分を教えて」「変更を見て」（要約モード） | コミット・プッシュを行わない読み取り専用のレビュースキル。依頼の表現に応じて「差分の要約」と「規約に基づくフルレビュー」を出し分け |
 | **リサーチャー** | [researcher](./researcher/) | 「調査してください」「調べてください」「リサーチして」 | Web検索・URL取得・ファイル読み取りを駆使して情報を収集し、推奨案や主観を交えず出典付きで1回完結で提示 |
@@ -37,7 +38,7 @@ cd AG-Agent-Skills
 
 REPO_DIR="$(pwd)"
 mkdir -p ~/.gemini/config/skills ~/.gemini/skills
-for s in system-design-consultant implementation-planner git-push-automation researcher code-review code-reading-tutor coding-guide-tutor r-tutor-beginner; do
+for s in system-design-consultant implementation-planner auto-flow git-push-automation researcher code-review code-reading-tutor coding-guide-tutor r-tutor-beginner; do
   ln -sfn "$REPO_DIR/$s" ~/.gemini/config/skills/"$s"
   ln -sfn "$REPO_DIR/$s" ~/.gemini/skills/"$s"
 done
