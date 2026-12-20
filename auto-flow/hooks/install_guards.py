@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""auto-flow Git ガードの設置・確認・撤去。
+"""auto-flow Git ガードの設置・確認・撤去・強制解除(abort)。
 
-使い方: install_guards.py {install|check|uninstall} [--repo PATH] [--mode auto|config|shim]
-                          [--session SESSION_ID] [--run-id RUN_ID]
+使い方: install_guards.py {install|check|uninstall|abort} [--repo PATH] [--mode auto|config|shim]
+                          [--run-id RUN_ID]
 結果は JSON 1行を stdout に出す。ok なら exit 0、それ以外は exit 1。
-  起動認可: install に --session と --run-id を渡すと ~/.gemini/auto-flow/tokens/<session>.json
-    を消費し、<git共通dir>/auto-flow-auth/<auth_id>.json を作る。
-    PR止め固定版では --session を渡さず実行し、authorized=false（保護ブランチ更新は常時拒否）で運用する。
   config モード: git の設定ベースフック hook.auto-flow-guard-<event>.{command,event}
   shim モード  : hooks ディレクトリにシムを置く（既存フックは <event>.auto-flow-orig に退避して連鎖）
+  abort        : running の state.json（--run-id 指定時は対象のみ、省略時は stale を含む全件）を
+                 status="aborted" にアトミック更新してロックを解除する
 """
 import argparse
+import glob
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
-import time
-import uuid
+from datetime import datetime, timezone
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import af_common as C  # noqa: E402
 
@@ -81,7 +82,7 @@ def config_supported():
             iso = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
             if git(repo, "init", "-q", env=iso)[0] != 0:
                 return False
-            cmd = "%s -c %s" % (shlex.quote(sys.executable), shlex.quote(
+            cmd = "%s -B -c %s" % (shlex.quote(sys.executable), shlex.quote(
                 "import sys;open(%r,'a').write(' '.join(sys.argv[1:])+chr(10))" % marker))
             git(repo, "config", "hook.af-probe.command", cmd)
             git(repo, "config", "hook.af-probe.event", "reference-transaction")
@@ -111,8 +112,7 @@ def result(action, mode=None, ok=False, reason=None, ctx=None, events=None, chai
     return {"ok": ok, "action": action, "mode": mode,
             "hooks_dir": ctx.hooks_dir if ctx else None,
             "events": events or {}, "chained": chained or [], "probe": probe,
-            "git_version": out.strip(), "reason": reason,
-            "authorized": False, "auth_id": None, "auth_reason": None}
+            "git_version": out.strip(), "reason": reason}
 
 
 def detect_mode(ctx):
@@ -229,17 +229,21 @@ def install_shim(ctx):
     return events, chained, None
 
 
-RUN_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,30}$")
-RECORD_MAX_AGE = 7 * 86400
-
-
-def _atomic_write(d, name, obj):
+def _atomic_write(d, name, obj, mode=0o644):
+    target = os.path.join(d, name)
+    file_mode = mode
+    if os.path.exists(target):
+        try:
+            file_mode = stat.S_IMODE(os.stat(target).st_mode)
+        except Exception:
+            file_mode = mode
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, os.path.join(d, name))
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.chmod(tmp, file_mode)
+        os.replace(tmp, target)
     except BaseException:
         try:
             os.remove(tmp)
@@ -248,90 +252,7 @@ def _atomic_write(d, name, obj):
         raise
 
 
-def _revoke_run_records(d, run_id, now=None):
-    """d 内の run_id 一致レコードと期限切れ（7日超）レコードを削除する。"""
-    now = now or time.time()
-    try:
-        names = os.listdir(d)
-    except Exception:
-        return
-    for name in names:
-        p = os.path.join(d, name)
-        try:
-            if not name.endswith(".json"):
-                continue
-            with open(p, encoding="utf-8") as f:
-                rec = json.load(f)
-            if (isinstance(rec, dict) and rec.get("run_id") == run_id) \
-                    or now - os.path.getmtime(p) > RECORD_MAX_AGE:
-                os.remove(p)
-        except Exception:
-            pass
-
-
-def authorize(ctx, session, run_id):
-    """起動トークンを消費して認可レコードを作る。(auth_id, reason)。"""
-    if not session:
-        return None, "session 未指定"
-    if not isinstance(session, str) or not C.SESSION_RE.match(session):
-        return None, "session_id が不正"
-    if not run_id or not RUN_ID_RE.match(run_id):
-        return None, "run_id 未指定/不正"
-    cd = C.common_dir(ctx.top)
-    if cd:
-        _revoke_run_records(os.path.join(cd, C.AUTH_DIR_NAME), run_id)
-    td = C.tokens_dir()
-    tok = os.path.join(td, session + ".json")
-    claimed = "%s.consumed-%d" % (tok, os.getpid())
-    try:
-        os.rename(tok, claimed)
-    except Exception:
-        n = 0
-        try:
-            for name in os.listdir(td):
-                p = os.path.join(td, name)
-                if name.endswith(".json") and time.time() - os.path.getmtime(p) <= C.TOKEN_TTL:
-                    n += 1
-        except Exception:
-            pass
-        return None, ("起動トークンなし（起動語を含むユーザー発話が無い／フック未設定／session_id 不一致）"
-                      " 他セッションの有効トークン: %d" % n)
-    try:
-        try:
-            with open(claimed, encoding="utf-8") as f:
-                t = json.load(f)
-        except Exception:
-            return None, "起動トークンを読めない"
-    finally:
-        try:
-            os.remove(claimed)
-        except Exception:
-            pass
-    now = time.time()
-    if not isinstance(t, dict) or t.get("session_id") != session:
-        return None, "起動トークンの session_id が不一致"
-    ca = t.get("created_at")
-    if not C._num(ca):
-        return None, "起動トークンの created_at が不正"
-    if now - ca > C.TOKEN_TTL:
-        return None, "トークン期限切れ"
-    if ca > now + C.AUTH_SKEW:
-        return None, "トークンの時刻が未来"
-    if not cd:
-        return None, "Git 共通ディレクトリを取得できない"
-    d = os.path.join(cd, C.AUTH_DIR_NAME)
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    _revoke_run_records(d, run_id, now)
-    aid = uuid.uuid4().hex
-    head = t.get("prompt_head")
-    _atomic_write(d, aid + ".json", {
-        "schema_version": 1, "auth_id": aid, "run_id": run_id, "session_id": session,
-        "token_created_at": ca, "consumed_at": now, "trigger": t.get("trigger"),
-        "prompt_head": head if isinstance(head, str) else "", "repo_top": ctx.top})
-    return aid, None
-
-
-def do_install(ctx, mode, session=None, run_id=None):
+def do_install(ctx, mode):
     if mode == "auto":
         mode = "config" if config_supported() else "shim"
     if mode == "config":
@@ -340,37 +261,12 @@ def do_install(ctx, mode, session=None, run_id=None):
     else:
         events, chained, err = install_shim(ctx)
     if err:
-        r = result("install", mode, False, err, ctx)
-    else:
-        r = do_check(ctx, "install")
-        r["chained"] = chained
-        for ev, st in events.items():
-            if r["events"].get(ev) == "ok":
-                r["events"][ev] = st
-    try:
-        aid, reason = authorize(ctx, session, run_id)
-    except Exception as e:
-        aid, reason = None, "内部エラー: %s: %s" % (type(e).__name__, e)
-    r["authorized"], r["auth_id"], r["auth_reason"] = aid is not None, aid, reason
-    return r
-
-
-def check_auth(ctx, r, run_id):
-    """check --run-id: state.json の起動認可を検証して r に反映する（ok には混ぜない）。"""
-    if not run_id or not RUN_ID_RE.match(run_id):
-        r["auth_reason"] = "run_id 未指定/不正" if run_id else "run_id 未指定"
-        return r
-    try:
-        with open(os.path.join(ctx.top, ".auto-flow", run_id, "state.json"), encoding="utf-8") as f:
-            state = json.load(f)
-        if not isinstance(state, dict):
-            raise ValueError("state.json の形式が不正")
-        reason = C.validate_auth(ctx.top, state, run_id)
-    except Exception as e:
-        reason = "state.json を読めない: %s" % type(e).__name__
-    r["authorized"] = reason is None
-    r["auth_id"] = state.get("auth_id") if reason is None else None
-    r["auth_reason"] = reason
+        return result("install", mode, False, err, ctx)
+    r = do_check(ctx, "install")
+    r["chained"] = chained
+    for ev, st in events.items():
+        if r["events"].get(ev) == "ok":
+            r["events"][ev] = st
     return r
 
 
@@ -399,28 +295,116 @@ def do_uninstall(ctx, mode):
     return result("uninstall", None, True, None, ctx, events)
 
 
+def _is_valid_run_id(run_id):
+    return (isinstance(run_id, str)
+            and run_id not in ("", ".", "..")
+            and "/" not in run_id
+            and "\\" not in run_id
+            and os.path.basename(run_id) == run_id)
+
+
+def _abort_state_file(path, rid, now_iso, require_running_raw=False):
+    """対象 state.json を必要に応じて aborted に更新する。更新したら True。"""
+    with open(path, encoding="utf-8") as f:
+        raw = f.read()
+    d = os.path.dirname(path)
+    try:
+        state = json.loads(raw)
+    except Exception:
+        if require_running_raw and not re.search(r'"status"\s*:\s*"running"', raw):
+            return False
+        recovered = {
+            "schema_version": 2,
+            "run_id": rid,
+            "status": "aborted",
+            "stop_reason": "manual_abort_corrupt_state",
+            "updated_at": now_iso,
+        }
+        _atomic_write(d, "state.json", recovered)
+        return True
+    if not isinstance(state, dict):
+        if require_running_raw:
+            return False
+        recovered = {
+            "schema_version": 2,
+            "run_id": rid,
+            "status": "aborted",
+            "stop_reason": "manual_abort_corrupt_state",
+            "updated_at": now_iso,
+        }
+        _atomic_write(d, "state.json", recovered)
+        return True
+    if state.get("status") != "running":
+        return False
+    state["status"] = "aborted"
+    state["updated_at"] = now_iso
+    state["stop_reason"] = "manual_abort"
+    _atomic_write(d, "state.json", state)
+    return True
+
+
+def do_abort(ctx, run_id=None):
+    cur_mode = detect_mode(ctx)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    aborted = []
+    if run_id is not None:
+        if not _is_valid_run_id(run_id):
+            r = result("abort", cur_mode, False, "run_id が不正です", ctx)
+            r["aborted"] = []
+            return r
+        targets = []
+        for root in C.candidate_roots(ctx.top):
+            p = os.path.join(root, ".auto-flow", run_id, "state.json")
+            if os.path.isfile(p):
+                targets.append(p)
+        if not targets:
+            r = result("abort", cur_mode, False, "指定された run_id が見つかりません: %s" % run_id, ctx)
+            r["aborted"] = []
+            return r
+        for p in targets:
+            if _abort_state_file(p, run_id, now_iso, require_running_raw=False):
+                if run_id not in aborted:
+                    aborted.append(run_id)
+        r = result("abort", cur_mode, True, None, ctx)
+        r["aborted"] = aborted
+        return r
+
+    for root in C.candidate_roots(ctx.top):
+        for p in sorted(glob.glob(os.path.join(root, ".auto-flow", "*", "state.json"))):
+            rid = os.path.basename(os.path.dirname(p))
+            if _abort_state_file(p, rid, now_iso, require_running_raw=True):
+                if rid not in aborted:
+                    aborted.append(rid)
+    r = result("abort", cur_mode, True, None, ctx)
+    r["aborted"] = aborted
+    return r
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=("install", "check", "uninstall"))
+    ap.add_argument("action", choices=("install", "check", "uninstall", "abort"))
     ap.add_argument("--repo", default=".")
     ap.add_argument("--mode", choices=("auto", "config", "shim"), default="auto")
-    ap.add_argument("--session", default=None)
     ap.add_argument("--run-id", default=None)
     a = ap.parse_args(argv)
     try:
         ctx = Ctx(a.repo)
         if not ctx.top:
             r = result(a.action, None, False, "Git リポジトリではありません")
+            if a.action == "abort":
+                r["aborted"] = []
         elif a.action == "install":
-            r = do_install(ctx, a.mode, a.session, a.run_id)
+            r = do_install(ctx, a.mode)
         elif a.action == "check":
             r = do_check(ctx)
-            if a.run_id:
-                r = check_auth(ctx, r, a.run_id)
+        elif a.action == "abort":
+            r = do_abort(ctx, a.run_id)
         else:
             r = do_uninstall(ctx, a.mode)
     except Exception as e:
         r = result(a.action, None, False, "内部エラー: %s: %s" % (type(e).__name__, e))
+        if a.action == "abort":
+            r["aborted"] = []
     sys.stdout.write(json.dumps(r, ensure_ascii=False) + "\n")
     return 0 if r["ok"] else 1
 

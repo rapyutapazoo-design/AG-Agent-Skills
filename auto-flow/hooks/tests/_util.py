@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from datetime import datetime, timezone
 
 HOOKS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,21 +68,7 @@ class Fixture:
     def remote_rev(self, ref="refs/heads/main"):
         return self.rev(ref, cwd=self.remote)
 
-    AUTH_ID = "a" * 32
-
-    def write_auth_record(self, auth_id=None, **over):
-        auth_id = auth_id or self.AUTH_ID
-        d = os.path.join(self.repo, ".git", "auto-flow-auth")
-        os.makedirs(d, exist_ok=True)
-        now = time.time()
-        rec = {"schema_version": 1, "auth_id": auth_id, "run_id": RUN_ID, "session_id": "s",
-               "token_created_at": now - 5, "consumed_at": now, "trigger": "auto-flow",
-               "prompt_head": "x", "repo_top": self.repo}
-        rec.update(over)
-        with open(os.path.join(d, auth_id + ".json"), "w") as f:
-            json.dump(rec, f)
-
-    def write_state(self, status="running", raw=None, auth=True, started_at=None, **over):
+    def write_state(self, status="running", raw=None, started_at=None, **over):
         path = os.path.join(self.run_dir, "state.json")
         if raw is not None:
             with open(path, "w") as f:
@@ -92,35 +77,9 @@ class Fixture:
         st = {"schema_version": 2, "run_id": RUN_ID, "status": status,
               "base_branch": "main", "work_branch": WORK,
               "started_at": started_at or datetime.now(timezone.utc).isoformat()}
-        if auth:
-            self.write_auth_record()
-            st["auth_id"] = self.AUTH_ID
         st.update(over)
         with open(path, "w") as f:
             json.dump(st, f)
-
-    def tokens_path(self, session):
-        return os.path.join(self.env["HOME"], ".gemini", "auto-flow", "tokens", session + ".json")
-
-    def put_token(self, session, age=0, **over):
-        p = self.tokens_path(session)
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tok = {"schema_version": 1, "session_id": session, "created_at": time.time() - age,
-               "trigger": "auto-flow", "prompt_head": "auto-flow test"}
-        tok.update(over)
-        with open(p, "w") as f:
-            json.dump(tok, f)
-        return p
-
-    def install_auth(self, session, run_id, mode="config", repo=None, extra=()):
-        args = [sys.executable, INSTALL, "install", "--repo", repo or self.repo, "--mode", mode]
-        if session is not None:
-            args += ["--session", session]
-        if run_id is not None:
-            args += ["--run-id", run_id]
-        r = subprocess.run(args + list(extra), env=self.env, capture_output=True, text=True,
-                           timeout=120)
-        return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
 
     def write_gate(self, drop=(), checks=None, **over):
         g = {"schema_version": 3, "run_id": RUN_ID, "passed": True, "decision": "merge",
@@ -142,9 +101,9 @@ class Fixture:
                            env=self.env, capture_output=True, text=True, timeout=120)
         return json.loads(r.stdout.strip().splitlines()[-1])
 
-    def installer(self, action, mode="auto", script=INSTALL):
-        r = subprocess.run([sys.executable, script, action, "--repo", self.repo, "--mode", mode],
-                           env=self.env, capture_output=True, text=True, timeout=120)
+    def installer(self, action, mode="auto", script=INSTALL, extra=()):
+        cmd = [sys.executable, script, action, "--repo", self.repo, "--mode", mode] + list(extra)
+        r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=120)
         return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
 
     def reset_main(self, running=True):

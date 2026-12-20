@@ -59,8 +59,8 @@ EOF2
 fi
 [ -z "$force" ] && [ "$active" = 0 ] && exit 0
 if [ -n "$data" ]; then
-  printf '%s\n' "$data" | "$py" "$gg" "$ev" "$@"
+  printf '%s\n' "$data" | "$py" -B "$gg" "$ev" "$@"
 else
-  "$py" "$gg" "$ev" "$@"
+  "$py" -B "$gg" "$ev" "$@"
 fi
 exit $?
